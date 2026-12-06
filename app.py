@@ -1,127 +1,96 @@
-            f"Explainer: {shap_metadata.get('explainer', 'N/A')} "
-            f"| Base value: {shap_metadata.get('base_value', 'N/A')}"
-        )
-    else:
-        st.warning("SHAP metadata file is unavailable.")
+from pathlib import Path
+import json
+import pandas as pd
+import streamlit as st
 
-    st.divider()
-    st.subheader("Global Feature Impact")
+# --------------------------------------------------
+# 1. APP CONFIGURATION
+# --------------------------------------------------
 
-    if summary_path.exists():
-        st.image(str(summary_path), use_container_width=True)
-    else:
-        st.warning("SHAP summary plot is missing.")
+BASE_DIR = Path(__file__).parent
+DATA_DIR = BASE_DIR / "data"
 
-    if shap_importance is not None and not shap_importance.empty:
-        st.subheader("Feature Importance Ranking")
+st.set_page_config(
+    page_title="ModelGuard AI",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-        if {
-            "Feature",
-            "Mean_Absolute_SHAP",
-        }.issubset(shap_importance.columns):
-            top_features = shap_importance.head(15).copy()
-
-            st.bar_chart(
-                top_features.set_index("Feature")[["Mean_Absolute_SHAP"]]
-            )
-
-            st.dataframe(
-                shap_importance,
-                hide_index=True,
-                use_container_width=True,
-            )
-        else:
-            st.warning(
-                "The feature importance CSV does not contain "
-                "the expected columns."
-            )
-    else:
-        st.warning("SHAP feature importance data is unavailable.")
-
-    st.divider()
-    st.subheader("Individual Prediction Explanation")
-
-    if waterfall_path.exists():
-        st.image(str(waterfall_path), use_container_width=True)
-        st.caption(
-            "Waterfall explanation for the first explained sample."
-        )
-    else:
-        st.warning("SHAP waterfall plot is missing.")
-
-    if values_path.exists():
-        st.download_button(
-            label="Download SHAP Values CSV",
-            data=values_path.read_bytes(),
-            file_name="shap_values.csv",
-            mime="text/csv",
-        )
-    else:
-        st.warning("SHAP values CSV is unavailable.")
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 2rem;
+    }
+    div[data-testid="stMetric"] {
+        background: rgba(128,128,128,0.08);
+        border: 1px solid rgba(128,128,128,0.18);
+        padding: 14px;
+        border-radius: 12px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # --------------------------------------------------
-# 12. ABOUT AND DATA
+# 2. DATA LOADING FUNCTIONS
 # --------------------------------------------------
 
-elif page == "About & Data":
+def load_csv(name):
+    path = DATA_DIR / name
+    if not path.exists():
+        return None
 
-    st.title("About ModelGuard AI")
+    try:
+        return pd.read_csv(path)
+    except Exception as exc:
+        st.error(f"Could not read {name}: {exc}")
+        return None
 
-    st.write(
-        "ModelGuard AI is a B.Tech CSE AIML project prototype for evaluating "
-        "data quality, model performance, drift, explainability, robustness, "
-        "and incident signals."
-    )
 
-    st.markdown("### Artifact inventory")
-    inventory = []
+def load_json(name):
+    path = DATA_DIR / name
+    if not path.exists():
+        return None
 
-    if DATA_DIR.exists():
-        for path in sorted(DATA_DIR.iterdir()):
-            if path.is_file():
-                inventory.append(
-                    {
-                        "File": path.name,
-                        "Size (MB)": round(
-                            path.stat().st_size / (1024 * 1024),
-                            3,
-                        ),
-                    }
-                )
-
-    if inventory:
-        st.dataframe(
-            pd.DataFrame(inventory),
-            hide_index=True,
-            use_container_width=True,
-        )
-    else:
-        st.warning("No data artifacts found.")
-
-    st.markdown("### Important limitations")
-    st.markdown(
-        """
-        - This dashboard displays saved experiment snapshots; it is not a live monitoring service.
-        - Drift detection uses statistical comparisons on offline datasets.
-        - The controlled drift experiment deliberately changes selected feature distributions.
-        - SHAP explainability uses exported plots and numerical values.
-        - The health score and incident thresholds are prototype rules and require validation.
-        - The saved model artifact is included, but this dashboard currently displays reports rather than accepting and scoring new user datasets.
-        """
-    )
-
-    st.markdown("### Run locally")
-    st.code(
-        "python -m pip install -r requirements.txt\n"
-        "streamlit run app.py",
-        language="powershell",
-    )
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        st.error(f"Could not read {name}: {exc}")
+        return None
 
 
 # --------------------------------------------------
-# 13. FOOTER
+# 3. LOAD PROJECT ARTIFACTS
 # --------------------------------------------------
 
-st.sidebar.divider()
-st.sidebar.caption("ModelGuard AI • Experimental dashboard")
+performance = load_json("performance.json") or {}
+health = load_json("health_summary.json") or {}
+
+results = load_csv("results_df.csv")
+outliers = load_csv("outlier_df.csv")
+robustness = load_csv("robustness_df.csv")
+missing = load_csv("validation_df.csv")
+perturbation = load_csv("perturbation_df.csv")
+bidirectional = load_csv("bidirectional_report.csv")
+incidents = load_csv("incident_report_df.csv")
+incident_status = load_csv("incident_df.csv")
+
+# SHAP artifacts
+shap_metadata = load_json("shap_metadata.json")
+shap_importance = load_csv("shap_feature_importance.csv")
+
+# Drift artifacts
+drift_summary = load_json("drift_summary.json")
+drift_normal = load_csv("drift_report.csv")
+drift_controlled = load_csv("controlled_drift_report.csv")
+drift_comparison = load_csv("drift_comparison.csv")
+
+baseline = performance.get("baseline", {})
+current = performance.get("current", {})
+health_score = health.get("overall_health")
+health_status = health.get("health_status", "Not available")
