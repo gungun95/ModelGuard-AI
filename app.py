@@ -289,8 +289,10 @@ if page == "Overview":
             index=metric_names,
         )
 
-        # Line chart keeps baseline and current as separate series.
-        st.line_chart(perf_df)
+        # Round chart-only values so hover tooltips stay readable.
+        # The underlying performance values and displayed table remain unchanged.
+        st.line_chart(perf_df.round(4), height=350)
+        st.caption("Baseline and current evaluation metrics (values shown to 4 decimal places).")
 
         st.dataframe(
             perf_df.rename_axis("Metric").style.format("{:.4f}"),
@@ -391,9 +393,11 @@ elif page == "Performance":
 
         st.markdown("### Baseline and current values")
 
-        # Corrected chart: two separate lines, not stacked bars.
+        # Two separate lines; round chart-only values for readable tooltips.
+        # The full-precision values are retained in the calculations and table.
         chart_df = df.set_index("Metric")[["Baseline", "Current"]]
-        st.line_chart(chart_df)
+        st.line_chart(chart_df.round(4), height=350)
+        st.caption("Baseline vs current metrics (chart values rounded to 4 decimal places).")
 
         st.dataframe(
             df.style.format(
