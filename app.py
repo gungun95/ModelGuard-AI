@@ -4,6 +4,10 @@ import json
 import pandas as pd
 import streamlit as st
 
+# --------------------------------------------------
+# 1. APP CONFIGURATION
+# --------------------------------------------------
+
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data"
 
@@ -16,22 +20,30 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    .block-container {padding-top: 1.5rem; padding-bottom: 2rem;}
-    div[data-testid="stMetric"] {
-        background: rgba(128,128,128,0.08);
-        border: 1px solid rgba(128,128,128,0.18);
-        padding: 14px;
-        border-radius: 12px;
-    }
-    .small-note {font-size: 0.85rem; opacity: 0.78;}
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+}
+div[data-testid="stMetric"] {
+    background: rgba(128,128,128,0.08);
+    border: 1px solid rgba(128,128,128,0.18);
+    padding: 14px;
+    border-radius: 12px;
+}
 </style>
 """, unsafe_allow_html=True)
 
 
+# --------------------------------------------------
+# 2. DATA LOADING FUNCTIONS
+# --------------------------------------------------
+
 def load_csv(name):
     path = DATA_DIR / name
+
     if not path.exists():
         return None
+
     try:
         return pd.read_csv(path)
     except Exception as exc:
@@ -41,8 +53,10 @@ def load_csv(name):
 
 def load_json(name):
     path = DATA_DIR / name
+
     if not path.exists():
         return None
+
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -50,8 +64,18 @@ def load_json(name):
         return None
 
 
+def show_unavailable(title, reason):
+    st.title(title)
+    st.warning(reason)
+
+
+# --------------------------------------------------
+# 3. LOAD EXISTING PROJECT ARTIFACTS
+# --------------------------------------------------
+
 performance = load_json("performance.json") or {}
 health = load_json("health_summary.json") or {}
+
 results = load_csv("results_df.csv")
 outliers = load_csv("outlier_df.csv")
 robustness = load_csv("robustness_df.csv")
@@ -61,10 +85,26 @@ bidirectional = load_csv("bidirectional_report.csv")
 incidents = load_csv("incident_report_df.csv")
 incident_status = load_csv("incident_df.csv")
 
+# SHAP artifacts
+shap_metadata = load_json("shap_metadata.json")
+shap_importance = load_csv("shap_feature_importance.csv")
+
+# Drift artifacts
+drift_summary = load_json("drift_summary.json")
+drift_normal = load_csv("drift_report.csv")
+drift_controlled = load_csv("controlled_drift_report.csv")
+drift_comparison = load_csv("drift_comparison.csv")
+
 baseline = performance.get("baseline", {})
 current = performance.get("current", {})
+
 health_score = health.get("overall_health")
 health_status = health.get("health_status", "Not available")
+
+
+# --------------------------------------------------
+# 4. SIDEBAR NAVIGATION
+# --------------------------------------------------
 
 st.sidebar.title("🛡️ ModelGuard AI")
 st.sidebar.caption("Model monitoring and reliability workspace")
@@ -85,25 +125,21 @@ page = st.sidebar.radio(
 
 st.sidebar.divider()
 st.sidebar.caption("B.Tech CSE AIML project prototype")
-st.sidebar.caption("Reports shown are from the uploaded experiment export.")
+st.sidebar.caption("Reports shown are saved experiment snapshots.")
 
 
-def show_unavailable(title, reason):
-    st.title(title)
-    st.warning(reason)
-    st.info(
-        "This module's source data was not included in the uploaded ZIP. "
-        "The dashboard intentionally does not invent or reconstruct missing results."
-    )
-
+# --------------------------------------------------
+# 5. OVERVIEW
+# --------------------------------------------------
 
 if page == "Overview":
 
     st.title("ModelGuard AI")
     st.subheader("Model monitoring overview")
+
     st.caption(
-        "Snapshot based on the uploaded experiment artifacts; "
-        "not a live production monitor."
+        "Snapshot based on uploaded experiment artifacts; "
+        "not a live production monitoring service."
     )
 
     c1, c2, c3 = st.columns(3)
@@ -119,9 +155,7 @@ if page == "Overview":
 
     c3.metric(
         "Incidents recorded",
-        int(len(incidents))
-        if incidents is not None
-        else "N/A",
+        len(incidents) if incidents is not None else "N/A",
     )
 
     st.divider()
@@ -161,7 +195,7 @@ if page == "Overview":
         if (
             incidents is not None
             and not incidents.empty
-            and "Severity" in incidents
+            and "Severity" in incidents.columns
         ):
 
             summary = (
@@ -190,15 +224,22 @@ if page == "Overview":
             ("Missing-value experiments", missing is not None),
             ("Feature sensitivity", bidirectional is not None),
             ("Outlier analysis", outliers is not None),
+            ("Drift detection", drift_comparison is not None),
+            ("SHAP explainability", shap_importance is not None),
         ]
 
         for name, available in modules:
             st.write(("✅ " if available else "⚪ ") + name)
 
 
+# --------------------------------------------------
+# 6. PERFORMANCE MONITORING
+# --------------------------------------------------
+
 elif page == "Performance":
 
     st.title("Performance Monitoring")
+
     st.caption(
         "Stored baseline/current evaluation from the uploaded experiment."
     )
@@ -220,37 +261,33 @@ elif page == "Performance":
 
         for name in names:
 
-            b, c = baseline.get(name), current.get(name)
+            b = baseline.get(name)
+            c = current.get(name)
 
             rows.append({
                 "Metric": name,
                 "Baseline": b,
                 "Current": c,
-                "Change": (
-                    c - b
-                    if b is not None and c is not None
-                    else None
-                ),
-                "Degradation": (
-                    max(0, b - c)
-                    if b is not None and c is not None
-                    else None
-                ),
+                "Change": c - b if b is not None and c is not None else None,
+                "Degradation": max(0, b - c) if b is not None and c is not None else None,
             })
 
         df = pd.DataFrame(rows)
 
-        a, b, c, d = st.columns(4)
+        columns = st.columns(4)
 
-        for col, name in zip([a, b, c, d], names):
+        for col, name in zip(columns, names):
 
-            delta = current[name] - baseline[name]
+            b = baseline.get(name)
+            c = current.get(name)
 
-            col.metric(
-                name,
-                f"{current[name]:.4f}",
-                f"{delta:+.4f}",
-            )
+            if b is not None and c is not None:
+
+                col.metric(
+                    name,
+                    f"{c:.4f}",
+                    f"{c - b:+.4f}",
+                )
 
         st.markdown("### Baseline and current values")
 
@@ -270,14 +307,19 @@ elif page == "Performance":
         )
 
         st.caption(
-            "The current values represent the saved controlled scenario, "
+            "Current values represent the saved controlled scenario, "
             "not continuously refreshed production metrics."
         )
 
 
+# --------------------------------------------------
+# 7. DATA QUALITY
+# --------------------------------------------------
+
 elif page == "Data Quality":
 
     st.title("Data Quality")
+
     st.caption("Outlier summary available in the exported artifacts.")
 
     if outliers is not None:
@@ -290,7 +332,10 @@ elif page == "Data Quality":
             use_container_width=True,
         )
 
-        if {"Feature", "Outlier Percentage"}.issubset(outliers.columns):
+        if {
+            "Feature",
+            "Outlier Percentage",
+        }.issubset(outliers.columns):
 
             chart_df = outliers.set_index("Feature")[
                 ["Outlier Percentage"]
@@ -302,15 +347,20 @@ elif page == "Data Quality":
         st.warning("Outlier report is missing.")
 
     st.info(
-        "The ZIP does not contain the original dataset profiling report "
-        "with missing-value and duplicate summaries. "
+        "The uploaded artifacts do not contain the original dataset "
+        "profiling report with missing-value and duplicate summaries. "
         "The controlled missingness experiment is shown under Robustness."
     )
 
 
+# --------------------------------------------------
+# 8. ROBUSTNESS TESTING
+# --------------------------------------------------
+
 elif page == "Robustness":
 
     st.title("Robustness Testing")
+
     st.caption("Controlled experiments from the uploaded CSV reports.")
 
     if robustness is not None:
@@ -323,7 +373,12 @@ elif page == "Robustness":
             use_container_width=True,
         )
 
-        if "Noise Level" in robustness.columns:
+        if {
+            "Noise Level",
+            "Accuracy",
+            "F1 Score",
+            "Prediction Agreement",
+        }.issubset(robustness.columns):
 
             plot = robustness.set_index("Noise Level")[
                 ["Accuracy", "F1 Score", "Prediction Agreement"]
@@ -341,7 +396,11 @@ elif page == "Robustness":
             use_container_width=True,
         )
 
-        if "Target Added Rate" in missing.columns:
+        if {
+            "Target Added Rate",
+            "Accuracy",
+            "F1 Score",
+        }.issubset(missing.columns):
 
             plot = missing.set_index("Target Added Rate")[
                 ["Accuracy", "F1 Score"]
@@ -369,6 +428,10 @@ elif page == "Robustness":
             use_container_width=True,
         )
 
+
+# --------------------------------------------------
+# 9. INCIDENT MANAGEMENT
+# --------------------------------------------------
 
 elif page == "Incidents":
 
@@ -405,15 +468,203 @@ elif page == "Incidents":
         st.info("No incident report is available.")
 
 
+# --------------------------------------------------
+# 10. DRIFT MONITOR
+# --------------------------------------------------
+
 elif page == "Drift Monitor":
 
-    show_unavailable(
-        "Drift Monitor",
-        "Drift-analysis results were discussed in the notebook, "
-        "but no drift report CSV or drift metrics JSON was included "
-        "in this project export.",
+    st.title("Data Drift Monitor")
+
+    st.caption(
+        "Statistical comparison of reference data, normal test data, "
+        "and a controlled drift experiment."
     )
 
+    if (
+        drift_normal is None
+        or drift_controlled is None
+        or drift_comparison is None
+    ):
+
+        st.error(
+            "One or more Drift report files are missing. "
+            "Check the data folder in GitHub."
+        )
+
+    else:
+
+        # Summary metrics
+        if drift_summary:
+
+            c1, c2, c3, c4 = st.columns(4)
+
+            c1.metric(
+                "Features Tested",
+                drift_summary.get("total_features_tested", "N/A"),
+            )
+
+            c2.metric(
+                "Normal Drift",
+                drift_summary.get("normal_drift_features", "N/A"),
+            )
+
+            c3.metric(
+                "Controlled Drift",
+                drift_summary.get("controlled_drift_features", "N/A"),
+            )
+
+            c4.metric(
+                "New Drift Alerts",
+                drift_summary.get("new_drift_alerts", "N/A"),
+            )
+
+            st.caption(
+                f"Reference rows: {drift_summary.get('reference_rows', 'N/A')} "
+                f"| Comparison rows: {drift_summary.get('comparison_rows', 'N/A')} "
+                f"| Multiple testing correction: "
+                f"{drift_summary.get('multiple_testing_correction', 'N/A')}"
+            )
+
+        st.divider()
+
+        # New alerts
+        st.subheader("New Drift Alerts")
+
+        if "New_Drift_Alert" in drift_comparison.columns:
+
+            alerts = drift_comparison[
+                drift_comparison["New_Drift_Alert"].astype(bool)
+            ].copy()
+
+            if not alerts.empty:
+
+                st.warning(
+                    f"{len(alerts)} features showed newly detected drift "
+                    "in the controlled experiment."
+                )
+
+                st.dataframe(
+                    alerts,
+                    hide_index=True,
+                    use_container_width=True,
+                )
+
+            else:
+                st.success("No new drift alerts in the comparison.")
+
+        else:
+            st.warning("New drift alert column is unavailable.")
+
+        st.divider()
+
+        # Normal reference comparison
+        st.subheader("Normal Data Comparison")
+
+        st.caption(
+            "Reference X_train compared with the original X_test."
+        )
+
+        if "Drift Detected" in drift_normal.columns:
+
+            normal_count = int(
+                drift_normal["Drift Detected"].astype(bool).sum()
+            )
+
+            st.metric("Features with normal drift", normal_count)
+
+        st.dataframe(
+            drift_normal,
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        st.divider()
+
+        # Controlled comparison
+        st.subheader("Controlled Drift Experiment")
+
+        st.caption(
+            "Reference X_train compared with the deliberately shifted X_drift."
+        )
+
+        if "Drift Detected" in drift_controlled.columns:
+
+            controlled_count = int(
+                drift_controlled["Drift Detected"].astype(bool).sum()
+            )
+
+            st.metric(
+                "Features with controlled drift",
+                controlled_count,
+            )
+
+        st.dataframe(
+            drift_controlled,
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        st.divider()
+
+        # Feature-wise comparison
+        st.subheader("Normal vs Controlled Drift")
+
+        st.dataframe(
+            drift_comparison,
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        # Download reports
+        st.divider()
+        st.subheader("Download Drift Reports")
+
+        download_columns = st.columns(3)
+
+        download_files = [
+            ("Normal Drift CSV", "drift_report.csv"),
+            ("Controlled Drift CSV", "controlled_drift_report.csv"),
+            ("Drift Comparison CSV", "drift_comparison.csv"),
+        ]
+
+        for col, (label, filename) in zip(
+            download_columns,
+            download_files,
+        ):
+
+            path = DATA_DIR / filename
+
+            if path.exists():
+
+                col.download_button(
+                    label=label,
+                    data=path.read_bytes(),
+                    file_name=filename,
+                    mime="text/csv",
+                )
+
+        summary_path = DATA_DIR / "drift_summary.json"
+
+        if summary_path.exists():
+
+            st.download_button(
+                label="Download Drift Summary JSON",
+                data=summary_path.read_bytes(),
+                file_name="drift_summary.json",
+                mime="application/json",
+            )
+
+        st.info(
+            "These are offline statistical experiments using random "
+            "train/test splits and a deliberately shifted test copy. "
+            "They are not live production drift measurements."
+        )
+
+
+# --------------------------------------------------
+# 11. SHAP EXPLAINABILITY
+# --------------------------------------------------
 
 elif page == "Explainability":
 
@@ -422,9 +673,6 @@ elif page == "Explainability":
     st.caption(
         "SHAP-based explanations generated from the trained Random Forest model."
     )
-
-    shap_metadata = load_json("shap_metadata.json")
-    shap_importance = load_csv("shap_feature_importance.csv")
 
     summary_path = DATA_DIR / "shap_summary.png"
     waterfall_path = DATA_DIR / "shap_waterfall.png"
@@ -534,6 +782,10 @@ elif page == "Explainability":
         st.warning("SHAP values CSV is unavailable.")
 
 
+# --------------------------------------------------
+# 12. ABOUT AND DATA
+# --------------------------------------------------
+
 elif page == "About & Data":
 
     st.title("About ModelGuard AI")
@@ -548,30 +800,38 @@ elif page == "About & Data":
 
     inventory = []
 
-    for path in sorted(DATA_DIR.iterdir()):
+    if DATA_DIR.exists():
 
-        if path.is_file():
+        for path in sorted(DATA_DIR.iterdir()):
 
-            inventory.append({
-                "File": path.name,
-                "Size (MB)": round(
-                    path.stat().st_size / (1024 * 1024),
-                    3,
-                ),
-            })
+            if path.is_file():
 
-    st.dataframe(
-        pd.DataFrame(inventory),
-        hide_index=True,
-        use_container_width=True,
-    )
+                inventory.append({
+                    "File": path.name,
+                    "Size (MB)": round(
+                        path.stat().st_size / (1024 * 1024),
+                        3,
+                    ),
+                })
+
+    if inventory:
+
+        st.dataframe(
+            pd.DataFrame(inventory),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+    else:
+        st.warning("No data artifacts found.")
 
     st.markdown("### Important limitations")
 
     st.markdown("""
     - This dashboard displays saved experiment snapshots; it is not a live monitoring service.
-    - Drift analysis is not yet integrated because its report export is unavailable.
-    - SHAP explainability outputs are now integrated using exported plots and numerical values.
+    - Drift detection uses statistical comparisons on offline datasets.
+    - The controlled drift experiment deliberately changes selected feature distributions.
+    - SHAP explainability uses exported plots and numerical values.
     - The health score and incident thresholds are prototype rules and require validation.
     - The saved model artifact is included, but this dashboard currently displays reports rather than accepting and scoring new user datasets.
     """)
@@ -584,6 +844,10 @@ elif page == "About & Data":
         language="powershell",
     )
 
+
+# --------------------------------------------------
+# 13. FOOTER
+# --------------------------------------------------
 
 st.sidebar.divider()
 st.sidebar.caption("ModelGuard AI • Experimental dashboard")
