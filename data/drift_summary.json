@@ -1,0 +1,11 @@
+{
+    "reference_rows": 39073,
+    "comparison_rows": 9769,
+    "total_features_tested": 14,
+    "normal_drift_features": 0,
+    "controlled_drift_features": 3,
+    "new_drift_alerts": 3,
+    "significance_threshold": 0.05,
+    "multiple_testing_correction": "Benjamini-Hochberg",
+    "experiment_type": "Offline controlled drift experiment"
+}

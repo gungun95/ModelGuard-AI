@@ -1,0 +1,15 @@
+Feature,Normal_Adjusted_P_Value,Normal_Drift_Detected,Controlled_Adjusted_P_Value,Controlled_Drift_Detected,New_Drift_Alert
+age,0.9724682751290507,False,0.0,True,True
+fnlwgt,0.9724682751290507,False,0.9724682751290507,False,False
+education-num,0.9724682751290507,False,0.9724682751290507,False,False
+capital-gain,0.9724682751290507,False,0.9724682751290507,False,False
+capital-loss,0.9724682751290507,False,0.9724682751290507,False,False
+hours-per-week,0.9724682751290507,False,0.0,True,True
+workclass,0.9724682751290507,False,0.0,True,True
+education,0.9724682751290507,False,0.9724682751290507,False,False
+marital-status,0.9724682751290507,False,0.9724682751290507,False,False
+occupation,0.9724682751290507,False,0.9724682751290507,False,False
+relationship,0.9724682751290507,False,0.9724682751290507,False,False
+race,0.9724682751290507,False,0.9724682751290507,False,False
+sex,0.9724682751290507,False,0.9724682751290507,False,False
+native-country,0.9724682751290507,False,0.9724682751290507,False,False
