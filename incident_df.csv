@@ -1,0 +1,5 @@
+Metric,Baseline,Current,Degradation,Severity,Status
+Accuracy,0.8658,0.8635,0.0023,Low,Incident Detected
+Precision,0.7991,0.8326,0.0,Low,Normal
+Recall,0.5868,0.5381,0.0488,Critical,Incident Detected
+F1 Score,0.6767,0.6537,0.023,High,Incident Detected

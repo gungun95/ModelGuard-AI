@@ -1,0 +1,4 @@
+Incident ID,Metric,Severity,Baseline,Current,Degradation,Recommendation,Timestamp
+MG-001,Accuracy,Low,0.8658,0.8635,0.0023,Investigate overall prediction performance.,2026-12-05 02:35:49
+MG-003,Recall,Critical,0.5868,0.5381,0.0488,Investigate false negative predictions.,2026-12-05 02:35:49
+MG-004,F1 Score,High,0.6767,0.6537,0.023,Review precision-recall balance.,2026-12-05 02:35:49
