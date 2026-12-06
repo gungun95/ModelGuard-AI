@@ -65,6 +65,131 @@ def load_json(name):
 
 
 # --------------------------------------------------
+# DYNAMIC DRIFT ANALYSIS HELPERS
+# --------------------------------------------------
+
+def benjamini_hochberg(p_values):
+    """Return Benjamini-Hochberg adjusted p-values in original order."""
+    import numpy as np
+
+    values = np.asarray(p_values, dtype=float)
+    adjusted = np.full(values.shape, np.nan, dtype=float)
+    valid_indices = np.where(np.isfinite(values))[0]
+
+    if len(valid_indices) == 0:
+        return adjusted
+
+    valid_p = values[valid_indices]
+    order = np.argsort(valid_p)
+    ranked = valid_p[order]
+    m = len(ranked)
+    ranked_adjusted = ranked * m / np.arange(1, m + 1)
+    ranked_adjusted = np.minimum.accumulate(ranked_adjusted[::-1])[::-1]
+    ranked_adjusted = np.clip(ranked_adjusted, 0.0, 1.0)
+
+    restored = np.empty(m, dtype=float)
+    restored[order] = ranked_adjusted
+    adjusted[valid_indices] = restored
+    return adjusted
+
+
+def calculate_uploaded_drift(reference_df, current_df, alpha=0.05, excluded_column=None):
+    """Compare matching columns using KS (numeric) or Chi-square (categorical)."""
+    import numpy as np
+    from scipy.stats import chi2_contingency, ks_2samp
+
+    common_columns = [
+        column for column in reference_df.columns
+        if column in current_df.columns and column != excluded_column
+    ]
+
+    rows = []
+    for column in common_columns:
+        ref_series = reference_df[column]
+        cur_series = current_df[column]
+        ref_missing = float(ref_series.isna().mean() * 100)
+        cur_missing = float(cur_series.isna().mean() * 100)
+
+        is_numeric = (
+            pd.api.types.is_numeric_dtype(ref_series)
+            and pd.api.types.is_numeric_dtype(cur_series)
+        )
+
+        if is_numeric:
+            ref_values = pd.to_numeric(ref_series, errors="coerce").dropna()
+            cur_values = pd.to_numeric(cur_series, errors="coerce").dropna()
+
+            if len(ref_values) < 2 or len(cur_values) < 2:
+                statistic, p_value = np.nan, np.nan
+                test_name = "KS test (insufficient non-null values)"
+            else:
+                test_result = ks_2samp(ref_values, cur_values, alternative="two-sided", method="auto")
+                statistic = float(test_result.statistic)
+                p_value = float(test_result.pvalue)
+                test_name = "Kolmogorov-Smirnov"
+
+            rows.append({
+                "Feature": column,
+                "Feature Type": "Numeric",
+                "Test": test_name,
+                "Reference Rows": int(len(ref_values)),
+                "Current Rows": int(len(cur_values)),
+                "Test Statistic": statistic,
+                "P-Value": p_value,
+                "Reference Missing %": ref_missing,
+                "Current Missing %": cur_missing,
+            })
+        else:
+            # Treat missing values as an explicit category for categorical drift.
+            missing_label = "__MODEL_GUARD_MISSING__"
+            ref_values = ref_series.astype("string").fillna(missing_label)
+            cur_values = cur_series.astype("string").fillna(missing_label)
+            categories = sorted(set(ref_values.unique()) | set(cur_values.unique()))
+            ref_counts = ref_values.value_counts().reindex(categories, fill_value=0)
+            cur_counts = cur_values.value_counts().reindex(categories, fill_value=0)
+            contingency = np.vstack([ref_counts.to_numpy(), cur_counts.to_numpy()])
+
+            if contingency.shape[1] < 2:
+                statistic, p_value = 0.0, 1.0
+                test_name = "Chi-square (one category)"
+            else:
+                try:
+                    test_result = chi2_contingency(contingency, correction=False)
+                    statistic = float(test_result.statistic)
+                    p_value = float(test_result.pvalue)
+                    test_name = "Chi-square"
+                except ValueError:
+                    statistic, p_value = np.nan, np.nan
+                    test_name = "Chi-square (not computable)"
+
+            rows.append({
+                "Feature": column,
+                "Feature Type": "Categorical",
+                "Test": test_name,
+                "Reference Rows": int(len(ref_series)),
+                "Current Rows": int(len(cur_series)),
+                "Test Statistic": statistic,
+                "P-Value": p_value,
+                "Reference Missing %": ref_missing,
+                "Current Missing %": cur_missing,
+            })
+
+    report = pd.DataFrame(rows)
+    if report.empty:
+        return report
+
+    report["Adjusted P-Value"] = benjamini_hochberg(report["P-Value"].tolist())
+    report["Drift Detected"] = report["Adjusted P-Value"] < alpha
+    report["Missing Rate Change (pp)"] = (
+        report["Current Missing %"] - report["Reference Missing %"]
+    )
+    report = report.sort_values(
+        by="Adjusted P-Value", ascending=True, na_position="last"
+    ).reset_index(drop=True)
+    return report
+
+
+# --------------------------------------------------
 # 3. LOAD PROJECT ARTIFACTS
 # --------------------------------------------------
 
@@ -112,6 +237,7 @@ page = st.sidebar.radio(
         "Robustness",
         "Incidents",
         "Drift Monitor",
+        "Uploaded Data Drift",
         "Explainability",
         "About & Data",
     ],
@@ -575,7 +701,168 @@ elif page == "Drift Monitor":
 
 
 # --------------------------------------------------
-# 11. SHAP EXPLAINABILITY
+# 11. UPLOADED DATA DRIFT ANALYSIS
+# --------------------------------------------------
+
+elif page == "Uploaded Data Drift":
+
+    st.title("Uploaded Data Drift Analysis")
+    st.caption(
+        "Upload a reference dataset and a newer dataset to calculate drift "
+        "from the files you provide."
+    )
+
+    st.info(
+        "Upload two CSV files with matching feature columns. The reference file "
+        "should represent the training/baseline data; the current file should "
+        "represent newer incoming data. This runs an on-demand analysis, not "
+        "continuous production monitoring."
+    )
+
+    upload_left, upload_right = st.columns(2)
+    with upload_left:
+        reference_file = st.file_uploader(
+            "1. Upload reference CSV", type=["csv"], key="reference_drift_csv"
+        )
+    with upload_right:
+        current_file = st.file_uploader(
+            "2. Upload current/new CSV", type=["csv"], key="current_drift_csv"
+        )
+
+    alpha = st.select_slider(
+        "Drift significance threshold (adjusted p-value)",
+        options=[0.01, 0.05, 0.10],
+        value=0.05,
+        format_func=lambda value: f"{value:.2f}",
+    )
+
+    if reference_file is not None and current_file is not None:
+        try:
+            reference_df = pd.read_csv(reference_file)
+            current_df = pd.read_csv(current_file)
+
+            if reference_df.empty or current_df.empty:
+                st.error("One or both uploaded CSV files contain no data rows.")
+            elif reference_df.columns.duplicated().any() or current_df.columns.duplicated().any():
+                st.error("Duplicate column names were found. Rename duplicate columns and upload again.")
+            else:
+                common_columns = [
+                    column for column in reference_df.columns
+                    if column in current_df.columns
+                ]
+                reference_only = [
+                    column for column in reference_df.columns
+                    if column not in current_df.columns
+                ]
+                current_only = [
+                    column for column in current_df.columns
+                    if column not in reference_df.columns
+                ]
+
+                st.markdown("### Upload summary")
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Reference rows", f"{len(reference_df):,}")
+                m2.metric("Current rows", f"{len(current_df):,}")
+                m3.metric("Matching columns", len(common_columns))
+
+                if reference_only or current_only:
+                    with st.expander("View columns that do not match"):
+                        st.write("Only in reference:", reference_only or "None")
+                        st.write("Only in current:", current_only or "None")
+
+                if not common_columns:
+                    st.error("No matching column names were found. The files cannot be compared.")
+                else:
+                    excluded_column = st.selectbox(
+                        "Optional: exclude a target/label column from drift analysis",
+                        options=["(Do not exclude)"] + common_columns,
+                        help="Exclude the prediction target if you only want to monitor input features.",
+                    )
+                    if excluded_column == "(Do not exclude)":
+                        excluded_column = None
+
+                    if st.button("Run drift analysis", type="primary", use_container_width=True):
+                        with st.spinner("Comparing uploaded datasets..."):
+                            try:
+                                drift_result = calculate_uploaded_drift(
+                                    reference_df,
+                                    current_df,
+                                    alpha=alpha,
+                                    excluded_column=excluded_column,
+                                )
+                                st.session_state["uploaded_drift_result"] = drift_result
+                                st.session_state["uploaded_drift_alpha"] = alpha
+                                st.session_state["uploaded_drift_ref_name"] = reference_file.name
+                                st.session_state["uploaded_drift_cur_name"] = current_file.name
+                            except Exception as exc:
+                                st.error(f"Drift analysis failed: {exc}")
+
+                    drift_result = st.session_state.get("uploaded_drift_result")
+                    if drift_result is not None:
+                        result_alpha = st.session_state.get("uploaded_drift_alpha", alpha)
+                        alert_count = int(drift_result["Drift Detected"].fillna(False).sum())
+                        total_count = len(drift_result)
+                        r1, r2, r3 = st.columns(3)
+                        r1.metric("Features analysed", total_count)
+                        r2.metric("Drift alerts", alert_count)
+                        r3.metric("Significance threshold", f"{result_alpha:.2f}")
+
+                        st.markdown("### Drift results")
+                        if alert_count:
+                            st.warning(
+                                f"Drift detected in {alert_count} of {total_count} analysed features."
+                            )
+                        else:
+                            st.success("No statistically significant feature drift detected at the selected threshold.")
+
+                        display_result = drift_result.copy()
+                        numeric_cols = [
+                            "Test Statistic", "P-Value", "Adjusted P-Value",
+                            "Reference Missing %", "Current Missing %",
+                            "Missing Rate Change (pp)",
+                        ]
+                        display_result[numeric_cols] = display_result[numeric_cols].round(6)
+                        st.dataframe(display_result, hide_index=True, use_container_width=True)
+
+                        if alert_count:
+                            st.markdown("### Drift alert features")
+                            st.dataframe(
+                                display_result[display_result["Drift Detected"]],
+                                hide_index=True,
+                                use_container_width=True,
+                            )
+
+                        st.download_button(
+                            "Download uploaded-data drift report",
+                            data=drift_result.to_csv(index=False).encode("utf-8"),
+                            file_name="uploaded_data_drift_report.csv",
+                            mime="text/csv",
+                        )
+                        st.caption(
+                            f"Compared {st.session_state.get('uploaded_drift_ref_name', 'reference CSV')} "
+                            f"against {st.session_state.get('uploaded_drift_cur_name', 'current CSV')}. "
+                            "P-values are adjusted across the analysed features using Benjamini–Hochberg."
+                        )
+        except Exception as exc:
+            st.error(f"Could not read the uploaded CSV file(s): {exc}")
+    else:
+        st.warning("Upload both CSV files to begin the analysis.")
+
+    st.markdown("### How the tests work")
+    st.markdown(
+        "- **Numeric features:** two-sample Kolmogorov–Smirnov test compares distributions.\n"
+        "- **Categorical features:** Chi-square test compares category frequencies.\n"
+        "- **Multiple testing:** Benjamini–Hochberg adjusts p-values across tested features.\n"
+        "- **Alert rule:** adjusted p-value below the selected threshold is flagged as drift."
+    )
+    st.caption(
+        "A drift alert indicates a statistical distribution change; it does not by itself prove "
+        "that model accuracy has fallen or that the model must be retrained."
+    )
+
+
+# --------------------------------------------------
+# 12. SHAP EXPLAINABILITY
 # --------------------------------------------------
 
 elif page == "Explainability":
@@ -669,7 +956,7 @@ elif page == "Explainability":
 
 
 # --------------------------------------------------
-# 12. ABOUT AND DATA
+# 13. ABOUT AND DATA
 # --------------------------------------------------
 
 elif page == "About & Data":
@@ -710,12 +997,13 @@ elif page == "About & Data":
     st.markdown("### Important limitations")
     st.markdown(
         """
-        - This dashboard displays saved experiment snapshots; it is not a live monitoring service.
-        - Drift detection uses statistical comparisons on offline datasets.
+        - Existing dashboard pages display saved experiment snapshots.
+        - Uploaded Data Drift performs on-demand statistical comparisons between two CSV files; it is not continuous live monitoring.
+        - Drift detection uses statistical tests and multiple-testing correction; a drift alert does not automatically mean model performance has degraded.
         - The controlled drift experiment deliberately changes selected feature distributions.
         - SHAP explainability uses exported plots and numerical values.
         - The health score and incident thresholds are prototype rules and require validation.
-        - The saved model artifact is included, but this dashboard currently displays reports rather than accepting and scoring new user datasets.
+        - The saved model artifact is included, but this dashboard does not yet score uploaded records or continuously monitor a deployed model.
         """
     )
 
@@ -728,7 +1016,7 @@ elif page == "About & Data":
 
 
 # --------------------------------------------------
-# 13. FOOTER
+# 14. FOOTER
 # --------------------------------------------------
 
 st.sidebar.divider()
