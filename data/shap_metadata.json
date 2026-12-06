@@ -1,0 +1,8 @@
+{
+    "model": "RandomForestClassifier",
+    "explainer": "TreeExplainer",
+    "explained_samples": 300,
+    "feature_count": 105,
+    "explained_class": ">50K",
+    "base_value": 0.23935569318967054
+}
